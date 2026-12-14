@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NetRecon Web — Threat Console</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='none' stroke='%2339d353' stroke-width='2'/><circle cx='16' cy='16' r='6' fill='none' stroke='%2339d353'/><circle cx='16' cy='16' r='2' fill='%2339d353'/></svg>">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+:root{--bg:#0b0f14;--card:#121821;--line:#1f2a37;--txt:#c9d6e3;--acc:#39d353;--warn:#f85149;--dim:#7d8da0}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 monospace}
+header{display:flex;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:500}
+header b{color:var(--acc);letter-spacing:2px}#net{font-size:12px}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;margin-right:4px}
+.on{background:var(--acc)}.off{background:var(--warn)}
+button{background:var(--card);color:var(--acc);border:1px solid var(--acc);padding:6px 12px;cursor:pointer;font:inherit}
+button:hover{background:#182230}
+nav{display:flex;gap:4px;padding:8px 16px;border-bottom:1px solid var(--line)}
+nav button{border:none;color:var(--dim);border-bottom:2px solid transparent;border-radius:0}
+nav button.act{color:var(--acc);border-color:var(--acc)}
+main{padding:14px;max-width:1100px;margin:0 auto}
+.card{background:var(--card);border:1px solid var(--line);padding:12px;margin-bottom:12px}
+input{background:#0d1218;color:var(--txt);border:1px solid var(--line);padding:8px;font:inherit;width:230px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.kv{display:grid;grid-template-columns:130px 1fr;gap:4px 10px;font-size:14px}
+.kv div:nth-child(odd){color:var(--dim)}
+#map{height:260px;border-radius:6px;margin-top:10px}
+.news-it{padding:8px 0;border-bottom:1px solid var(--line)}
+.news-it a{color:var(--txt);text-decoration:none}.news-it a:hover{color:var(--acc)}
+.dim{color:var(--dim)}.bad{color:var(--warn)}.ok{color:var(--acc)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}
+h3{margin:0 0 8px;font-size:13px;color:var(--acc);letter-spacing:1px}
+.hidden{display:none}
+</style></head>
+<body>
+<header>
+  <b>NETRECON</b><span class="dim">web console</span>
+  <span id="net" class="dim"><span class="dot off"></span>offline</span>
+  <span style="flex:1"></span>
+  <button id="installBtn" class="hidden">⬇ Install app</button>
+</header>
+<nav>
+  <button data-tab="trace" class="act">TRACE</button>
+  <button data-tab="news">INTEL WIRE</button>
+  <button data-tab="kev">EXPLOITED CVEs</button>
+  <button data-tab="about">ABOUT</button>
+</nav>
+<main>
+  <section id="tab-trace">
+    <div class="card">
+      <h3>TRACE AN IP</h3>
+      <div class="row">
+        <input id="ip" placeholder="e.g. 185.220.101.34" spellcheck="false">
+        <button onclick="traceGo()">TRACE</button>
+        <button onclick="traceGo(true)">MY IP</button>
+      </div>
+      <div id="traceOut" class="dim" style="margin-top:10px">Enter an IP, or hit MY IP.</div>
+      <div id="map" class="hidden"></div>
+    </div>
+  </section>
+  <section id="tab-news" class="hidden">
+    <div class="card"><h3>INTEL WIRE</h3><div class="row" id="srcs" style="margin-bottom:8px"></div><div id="news"></div></div>
+  </section>
+  <section id="tab-kev" class="hidden">
+    <div class="card"><h3>CISA KNOWN EXPLOITED VULNERABILITIES — recently added</h3>
+    <div id="kev" class="dim">loading…</div></div>
+  </section>
+  <section id="tab-about" class="hidden">
+    <div class="card"><h3>ABOUT</h3>
+      <p><b>NetRecon Web</b> is the public console of the NetRecon defensive toolkit: IP attribution via public records, aggregated security news, and the CISA actively-exploited feed.</p>
+      <p class="dim">A browser cannot scan networks or run honeypots — that's the sandbox talking. Privileged recon runs in the local Python suite; this site is read-only intel for everyone.</p>
+      <p class="dim">IP lookups show the network owner, not a person. Attribution ≠ identity.</p>
+    </div>
+  </section>
+</main>
+<script>
+const esc = s => String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const PROXY = u => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u);
+async function smartFetch(url, {json=true, proxyFallback=true}={}){
+  try { const r = await fetch(url, {cache:'no-store'}); if(!r.ok) throw 0; return json ? await r.json() : await r.text(); }
+  catch(e){
+    if(!proxyFallback) throw e;
+    const r = await fetch(PROXY(url), {cache:'no-store'});
+    if(!r.ok) throw new Error('proxy failed '+r.status);
+    return json ? await r.json() : await r.text();
+  }
+}
+function cacheGet(k, maxAge){ try{ const {t,d}=JSON.parse(localStorage.getItem('nr:'+k)); if(Date.now()-t<maxAge) return d; }catch(e){} return null; }
+function cacheSet(k,d){ try{ localStorage.setItem('nr:'+k, JSON.stringify({t:Date.now(),d})); }catch(e){} }
+
+let deferredPrompt=null;
+addEventListener('beforeinstallprompt', e=>{ e.preventDefault(); deferredPrompt=e; installBtn.classList.remove('hidden'); });
+installBtn.onclick = async ()=>{ if(deferredPrompt){ deferredPrompt.prompt(); deferredPrompt=null; installBtn.classList.add('hidden'); } };
+if('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+function netdot(on){ document.getElementById('net').innerHTML =
+  `<span class="dot ${on?'on':'off'}"></span>${on?'online':'offline'}`; }
+addEventListener('online', ()=>netdot(true)); addEventListener('offline', ()=>netdot(false));
+netdot(navigator.onLine);
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('nav button').forEach(x=>x.classList.remove('act'));
+  document.querySelectorAll('main section').forEach(x=>x.classList.add('hidden'));
+  b.classList.add('act'); document.getElementById('tab-'+b.dataset.tab).classList.remove('hidden');
+});
+
+let map=null, marker=null;
+async function traceGo(self=false){
+  const out = document.getElementById('traceOut');
+  const ip = self ? '' : document.getElementById('ip').value.trim();
+  if(!self){
+    if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && !ip.includes(':')){
+      out.innerHTML = '<span class="bad">enter a valid IPv4/IPv6</span>'; return;
+    }
+  }
+  out.textContent = 'tracing…';
+  try{
+    const d = await smartFetch('https://ipwho.is/'+ip);
+    if(d.success === false){ out.innerHTML = `<span class="bad">${esc(d.message||'lookup failed')}</span>`; return; }
+    out.innerHTML = `<div class="kv">
+      <div>IP</div><div><b>${esc(d.ip)}</b> ${d.flag?.emoji||''}</div>
+      <div>Location</div><div>${esc([d.city,d.region,d.country].filter(Boolean).join(', ')||'—')}</div>
+      <div>ISP / Org</div><div>${esc(d.connection?.isp||d.connection?.org||'—')}</div>
+      <div>ASN</div><div>${esc(d.connection?.asn ? 'AS'+d.connection.asn : '—')} ${esc(d.connection?.domain||'')}</div>
+      <div>Type</div><div>${esc(d.type||'—')}</div>
+      <div>Timezone</div><div>${esc(d.timezone?.id||'—')}</div></div>
+      <p class="dim">This identifies the network owner — not a person. Abuse reports go to the ISP's abuse contact.</p>`;
+    document.getElementById('map').classList.remove('hidden');
+    if(!map) map = L.map('map').setView([d.latitude||20, d.longitude||0], 6);
+    map.invalidateSize();
+    if(marker) map.removeLayer(marker);
+    marker = L.circleMarker([d.latitude||0, d.longitude||0],{radius:9,color:'#39d353',fillOpacity:.5}).addTo(map)
+      .bindPopup(`${esc(d.ip)} — ${esc(d.country||'')}`);
+    map.setView([d.latitude||20, d.longitude||0], 6);
+    cacheSet('trace:'+ (ip||'self'), out.innerHTML);
+  }catch(e){ out.innerHTML = '<span class="bad">lookup failed — are you online?</span>'; }
+}
+if(location.hash.startsWith('#ip=')) { document.getElementById('ip').value = decodeURIComponent(location.hash.slice(4)); traceGo(); }
+
+const FEEDS = {
+  'The Hacker News':  'https://feeds.feedburner.com/TheHackersNews',
+  'BleepingComputer': 'https://www.bleepingcomputer.com/feed/',
+  'Krebs on Security':'https://krebsonsecurity.com/feed/',
+  'CISA Advisories':  'https://www.cisa.gov/cybersecurity-advisories/all.xml',
+};
+let curFeed = Object.keys(FEEDS)[0];
+document.getElementById('srcs').innerHTML = Object.keys(FEEDS).map((s,i)=>
+  `<button data-f="${esc(s)}" class="${i===0?'act':''}" style="border:1px solid var(--line);color:var(--txt)">${esc(s)}</button>`).join('');
+document.getElementById('srcs').onclick = e => {
+  if(!e.target.dataset.f) return;
+  curFeed = e.target.dataset.f;
+  [...e.target.parentElement.children].forEach(b=>b.style.borderColor = b===e.target ? 'var(--acc)' : 'var(--line)');
+  loadNews(curFeed, true);
+};
+async function loadNews(feed, force=false){
+  const box = document.getElementById('news');
+  const c = cacheGet('news:'+feed, 1000*60*55);
+  if(c && !force){ box.innerHTML = c; return; }
+  box.textContent = 'fetching wire…';
+  try{
+    const d = await smartFetch('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(FEEDS[feed]));
+    const items = (d.items||[]).slice(0,15).map(it =>
+      `<div class="news-it"><a href="${esc(it.link)}" target="_blank" rel="noopener">${esc(it.title)}</a>
+       <div class="dim">${esc((it.pubDate||'').slice(0,16))}</div></div>`).join('');
+    box.innerHTML = items || '<span class="dim">no items</span>';
+    cacheSet('news:'+feed, box.innerHTML);
+  }catch(e){ box.innerHTML = '<span class="bad">wire down (feed proxy unreachable)</span>'; }
+}
+loadNews(curFeed);
+
+(async function loadKEV(){
+  const box = document.getElementById('kev');
+  const c = cacheGet('kev', 1000*60*55);
+  if(c){ box.innerHTML = c; return; }
+  try{
+    const d = await smartFetch('https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json', {proxyFallback:true});
+    const rows = (d.vulnerabilities||[]).slice(-15).reverse().map(v =>
+      `<tr><td><b>${esc(v.cveID)}</b></td><td>${esc(v.dateAdded)}</td>
+       <td class="${String(v.knownRansomwareCampaignUse).includes('Known')?'bad':'dim'}">${esc(v.knownRansomwareCampaignUse||'')}</td>
+       <td>${esc(v.vendorProject||'')} ${esc(v.product||'')}: ${esc(v.shortDescription||'').slice(0,120)}</td></tr>`).join('');
+    box.innerHTML = `<table><tr><th>CVE</th><th>Added</th><th>Ransomware</th><th>Summary</th></tr>${rows}</table>
+      <p class="dim">catalog version ${esc(d.catalogVersion||'')} — updated ${esc(d.dateReleased||'')}</p>`;
+    cacheSet('kev', box.innerHTML);
+  }catch(e){ box.innerHTML = '<span class="bad">KEV feed unreachable</span>'; }
+})();
+</script>
+</body>
+</html>
